@@ -27,12 +27,18 @@ from __future__ import annotations
 import re
 from collections import deque
 from collections.abc import Sequence
-from decimal import Decimal
 from pathlib import Path
 from typing import Any, Literal, cast, overload
 
 from .config import DynavecConfig
-from .graph_import import GraphImportResult, _load_files, _prepare_import, _PreparedImport
+from .graph_import import (
+    GraphImportResult,
+    _edge_weight,
+    _load_files,
+    _prepare_import,
+    _PreparedImport,
+    _properties,
+)
 from .utils import (
     KEY_SEPARATOR,
     chunked,
@@ -248,6 +254,7 @@ class GraphStore:
     def add_node(
         self, ns: str, entity_id: str, ntype: str | None = None, props: Props | None = None
     ) -> None:
+        props = _properties(props, depth=1)
         set_clauses = [
             "kind = if_not_exists(kind, :k)",
             "ns = if_not_exists(ns, :ns)",
@@ -292,6 +299,14 @@ class GraphStore:
         weight: float = 1.0,
         props: Props | None = None,
     ) -> None:
+        # Validate before the first write: a rejected edge must not leave its
+        # endpoints behind.
+        edge = {
+            "relation": relation,
+            "target": dst,
+            "weight": _edge_weight(weight),
+            "props": _properties(props, depth=3) or {},
+        }
         # ensure both endpoints exist, then append the edge to src's adjacency
         self.add_node(ns, src)
         self.add_node(ns, dst)
@@ -299,14 +314,7 @@ class GraphStore:
             Key={"pk": self._node_pk(ns, src)},
             UpdateExpression="SET edges = list_append(if_not_exists(edges, :empty), :e)",
             ExpressionAttributeValues={
-                ":e": [
-                    {
-                        "relation": relation,
-                        "target": dst,
-                        "weight": Decimal(str(weight)),
-                        "props": dict(props) if props is not None else {},
-                    }
-                ],
+                ":e": [edge],
                 ":empty": [],
             },
         )

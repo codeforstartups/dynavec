@@ -76,6 +76,13 @@ def _properties(value: Any, depth: int) -> dict[str, Any] | None:
     return copied
 
 
+def _edge_weight(value: Any) -> Decimal:
+    """Convert an edge weight to a finite Decimal that DynamoDB can store."""
+    weight: Decimal = _dynamo_value(Decimal(str(value)))
+    TypeSerializer().serialize(weight)
+    return weight
+
+
 def _identifier(record: dict[str, Any], field: str) -> str:
     value = record.get(field)
     if not isinstance(value, str) or not value:
@@ -146,8 +153,7 @@ def _prepare_import(
                     weight = record.get("weight", 1.0)
                     if isinstance(weight, bool) or not isinstance(weight, (int, float, Decimal)):
                         raise ValueError("weight must be a finite number")
-                    weight = _dynamo_value(weight)
-                    TypeSerializer().serialize(weight)
+                    weight = _edge_weight(weight)
                     props = _properties(record.get("props"), depth=3)
                     for endpoint in (src, dst):
                         _node_key(ns, endpoint)

@@ -1,7 +1,7 @@
 """Edge weights and properties for the DynamoDB-backed graph."""
 
 from datetime import datetime, timedelta
-from decimal import Decimal
+from decimal import Decimal, DecimalException
 
 import boto3
 import pytest
@@ -166,3 +166,59 @@ def test_add_node_partial_update_preserves_unspecified_attributes(store):
     assert node_after_ntype["ntype"] == "Admin"
     assert node_after_ntype["props"] == {"age": Decimal("31"), "city": "NYC"}
 
+
+def test_add_node_converts_float_props_without_mutating_the_caller(store):
+    props = {"confidence": 0.9, "nested": {"scores": [0.5, 1]}}
+
+    store.add_node("ns", "entity", props=props)
+
+    assert store.get_node("ns", "entity")["props"] == {
+        "confidence": Decimal("0.9"),
+        "nested": {"scores": [Decimal("0.5"), Decimal("1")]},
+    }
+    assert props == {"confidence": 0.9, "nested": {"scores": [0.5, 1]}}
+    assert type(props["confidence"]) is float
+
+
+def test_add_edge_converts_float_props_without_mutating_the_caller(store):
+    props = {"confidence": 0.9, "nested": {"scores": [0.5, 1]}}
+
+    store.add_edge("ns", "source", "cites", "target", props=props)
+
+    assert store.get_node("ns", "source")["edges"][0]["props"] == {
+        "confidence": Decimal("0.9"),
+        "nested": {"scores": [Decimal("0.5"), Decimal("1")]},
+    }
+    assert props == {"confidence": 0.9, "nested": {"scores": [0.5, 1]}}
+    assert type(props["confidence"]) is float
+
+
+def test_incremental_and_bulk_writes_store_identical_props(store):
+    props = {"confidence": 0.9, "nested": {"scores": [0.5, 1]}}
+    edge = {"src": "a", "relation": "r", "dst": "b", "weight": 2.5, "props": props}
+
+    store.add_node("single", "a", props=props)
+    store.add_edge("single", "a", "r", "b", weight=2.5, props=props)
+    store.import_graph("bulk", nodes=[{"id": "a", "props": props}], edges=[edge])
+
+    single, bulk = store.get_node("single", "a"), store.get_node("bulk", "a")
+    assert single["props"] == bulk["props"]
+    assert single["edges"] == bulk["edges"]
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), object()])
+def test_invalid_props_are_rejected_before_any_write(store, value):
+    with pytest.raises((TypeError, ValueError)):
+        store.add_node("ns", "entity", props={"value": value})
+    with pytest.raises((TypeError, ValueError)):
+        store.add_edge("ns", "source", "cites", "target", props={"value": value})
+
+    assert store.list_node_ids("ns") == []
+
+
+@pytest.mark.parametrize("weight", [float("nan"), float("inf"), 1e300])
+def test_invalid_edge_weight_is_rejected_before_any_write(store, weight):
+    with pytest.raises((TypeError, ValueError, DecimalException)):
+        store.add_edge("ns", "source", "cites", "target", weight=weight)
+
+    assert store.list_node_ids("ns") == []

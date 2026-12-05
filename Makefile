@@ -4,10 +4,12 @@
 # locally is the same pipeline that runs on your PR.
 
 .DEFAULT_GOAL := help
-.PHONY: help install install-all format lint typecheck check test test-live docs clean run-ci
+.PHONY: help install install-all format lint typecheck check test test-live audit docs clean run-ci
 
 PY_DIRS := src benchmarks tests
 CI_DIRS := src benchmarks           # what CI lints (keep in sync with .github/workflows/ci.yml)
+# Triaged advisories that `make audit` may ignore. Each ID is explained in docs/dependency-audit.md.
+AUDIT_IGNORE := PYSEC-2026-2447
 
 help:  ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
@@ -36,6 +38,11 @@ test:  ## Run the unit test suite (offline, no AWS needed)
 
 test-live:  ## Run the opt-in end-to-end test against real AWS (costs money)
 	DYNAVEC_LIVE=1 uv run --no-sync pytest tests/integration -v
+
+audit:  ## Check installed dependencies for known vulnerabilities (pip-audit)
+	uv pip freeze --exclude-editable > .audit-requirements.txt
+	uvx pip-audit --disable-pip --no-deps --progress-spinner off -r .audit-requirements.txt \
+		$(addprefix --ignore-vuln ,$(AUDIT_IGNORE)); status=$$?; rm -f .audit-requirements.txt; exit $$status
 
 docs:  ## Regenerate the static docs site into opensource/dynavec/docs/
 	uv run --no-sync python tools/build_docs.py

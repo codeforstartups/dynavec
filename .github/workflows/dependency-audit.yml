@@ -1,0 +1,32 @@
+name: Dependency audit
+
+# Checks installed dependencies against the PyPI advisory database (pip-audit).
+# Runs when dependencies change, and weekly so new advisories for unchanged
+# dependencies are caught too. Triage notes: docs/dependency-audit.md
+
+on:
+  push:
+    branches: [development, main]
+    paths: ["pyproject.toml", ".github/workflows/dependency-audit.yml"]
+  pull_request:
+    paths: ["pyproject.toml", ".github/workflows/dependency-audit.yml"]
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pip-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - name: Install (same extras as the test job)
+        run: uv pip install -e ".[dev,ingest,langchain,dspy,llamaindex,haystack]"
+      - name: Audit dependencies
+        run: make audit

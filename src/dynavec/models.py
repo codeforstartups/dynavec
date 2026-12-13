@@ -101,3 +101,20 @@ class UpsertResult:
     ids: list[str] = field(default_factory=list)
     # Stored version after an update(); None for plain upserts.
     version: int | None = None
+
+
+@dataclass
+class RepairResult:
+    """Summary returned from a namespace reconciliation / repair scan."""
+
+    namespace: str
+    orphan_vector_ids: list[str] = field(default_factory=list)
+    orphan_doc_ids: list[str] = field(default_factory=list)
+    deleted_vectors: int = 0
+    deleted_docs: int = 0
+    dry_run: bool = True
+
+    @property
+    def is_clean(self) -> bool:
+        """True when both stores contain the exact same document IDs."""
+        return not self.orphan_vector_ids and not self.orphan_doc_ids

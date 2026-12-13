@@ -369,3 +369,36 @@ class DynamoDBStore:
             count=len(ids),
             duration_ms=round((time.perf_counter() - t0) * 1000, 2),
         )
+
+    @retry()
+    def list_ids(self, namespace: str) -> list[str]:
+        """Return all document IDs stored in DynamoDB for ``namespace``."""
+        t0 = time.perf_counter()
+        ids: list[str] = []
+        scan_kwargs: dict[str, Any] = {
+            "FilterExpression": "ns = :ns",
+            "ExpressionAttributeValues": {":ns": namespace},
+            "ProjectionExpression": "#id",
+            "ExpressionAttributeNames": {"#id": "id"},
+        }
+        while True:
+            resp = self._table.scan(**scan_kwargs)
+            for item in resp.get("Items", []):
+                doc_id = item.get("id")
+                if isinstance(doc_id, str):
+                    ids.append(doc_id)
+            last_key = resp.get("LastEvaluatedKey")
+            if not last_key:
+                break
+            scan_kwargs["ExclusiveStartKey"] = last_key
+
+        log_store_event(
+            self._logger,
+            "dynamodb.list_ids",
+            self._config.structured_logging,
+            table=self._config.table,
+            namespace=namespace,
+            count=len(ids),
+            duration_ms=round((time.perf_counter() - t0) * 1000, 2),
+        )
+        return ids

@@ -13,7 +13,15 @@ from ..config import DynavecConfig
 from ..logging import log_store_event
 from ..utils import TokenBucket, async_retry
 from ._s3vectors_errors import translate_client_errors
-from .s3vectors import _GET_LIMIT, _MAX_TOP_K, _PUT_LIMIT, Metadata, _f32
+from .s3vectors import (
+    _GET_LIMIT,
+    _LIST_PAGE_MAX,
+    _LIST_PAGE_MIN,
+    _MAX_TOP_K,
+    _PUT_LIMIT,
+    Metadata,
+    _f32,
+)
 
 
 class AsyncS3VectorsStore:
@@ -373,3 +381,70 @@ class AsyncS3VectorsStore:
                 }
 
         return out
+
+    async def list_pages(
+        self,
+        *,
+        return_data: bool = False,
+        return_metadata: bool = False,
+        page_size: int | None = None,
+    ) -> AsyncIterator[list[dict[str, Any]]]:
+        """Yield ``ListVectors`` pages asynchronously across ``nextToken``."""
+        if page_size is not None and not _LIST_PAGE_MIN <= page_size <= _LIST_PAGE_MAX:
+            raise ValueError(
+                f"page_size must be between {_LIST_PAGE_MIN} and {_LIST_PAGE_MAX}."
+            )
+
+        client = self._require_client()
+        kwargs: dict[str, Any] = {
+            "vectorBucketName": self._config.vector_bucket,
+            "indexName": self._config.index,
+            "returnData": return_data,
+            "returnMetadata": return_metadata,
+        }
+        if page_size is not None:
+            kwargs["maxResults"] = page_size
+
+        while True:
+            with translate_client_errors():
+                page = await client.list_vectors(**kwargs)
+            vectors = page.get("vectors", [])
+            if vectors:
+                yield vectors
+            next_token = page.get("nextToken")
+            if not next_token:
+                break
+            kwargs["nextToken"] = next_token
+
+    async def delete_vectors(self, keys: list[str]) -> None:
+        """Delete stored vectors by key asynchronously."""
+        t0 = time.perf_counter()
+        if not keys:
+            log_store_event(
+                self._logger,
+                "s3vectors.delete_vectors",
+                self._config.structured_logging,
+                bucket=self._config.vector_bucket,
+                index=self._config.index,
+                count=0,
+                duration_ms=0.0,
+            )
+            return
+        client = self._require_client()
+        for start in range(0, len(keys), _PUT_LIMIT):
+            chunk = keys[start : start + _PUT_LIMIT]
+            with translate_client_errors():
+                await client.delete_vectors(
+                    vectorBucketName=self._config.vector_bucket,
+                    indexName=self._config.index,
+                    keys=chunk,
+                )
+        log_store_event(
+            self._logger,
+            "s3vectors.delete_vectors",
+            self._config.structured_logging,
+            bucket=self._config.vector_bucket,
+            index=self._config.index,
+            count=len(keys),
+            duration_ms=round((time.perf_counter() - t0) * 1000, 2),
+        )

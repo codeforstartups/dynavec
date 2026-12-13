@@ -66,6 +66,12 @@ class DynavecConfig:
         never hidden behind stale entries (default True). Disable only if
         write-side invalidation is expensive for your backend and brief
         staleness is acceptable.
+    transactional_writes:
+        If True, ``upsert()`` and ``aupsert()`` write DynamoDB before S3 Vectors
+        and perform best-effort compensating rollback on failure, raising
+        :class:`~dynavec.exceptions.PartialWriteError` with details of what
+        succeeded, failed, and rolled back. Off by default to preserve maximum
+        parallel write throughput.
     """
 
     vector_bucket: str
@@ -90,6 +96,7 @@ class DynavecConfig:
     # the GIL during network calls). See client._executor.
     max_workers: int = 8
     parallel_writes: bool = True
+    transactional_writes: bool = False
     max_pool_connections: int | None = None
     put_rps: float | None = None
     query_rps: float | None = None

@@ -48,11 +48,14 @@ from .client_common import (
     apply_transform_pipeline,
     assign_embeddings,
     build_write_payloads,
+    ddb_restore_payload,
     documents_to_embed,
     embedding_texts,
     s3_key,
+    s3_restore_payload,
     single_embedding,
     split_key,
+    unique_ordered,
 )
 from .config import NS_METADATA_KEY, TEXT_METADATA_KEY, DynavecConfig
 from .credentials import AWSCredentials, resolve_session
@@ -63,6 +66,7 @@ from .exceptions import (
     DimensionMismatchError,
     MissingDependencyError,
     NotFoundError,
+    PartialWriteError,
 )
 from .graph import GraphStore
 from .graph_import import GraphImportResult
@@ -75,6 +79,7 @@ from .models import (
     Document,
     ExplainedSearchResult,
     IndexInfo,
+    RepairResult,
     SearchExplanation,
     SearchResult,
     UpsertResult,
@@ -297,12 +302,192 @@ class Dynavec:
         s3_payload: list[S3Payload],
         ddb_payload: list[DDBPayload],
     ) -> None:
+        if self.config.transactional_writes:
+            self._write_transactional(namespace, s3_payload, ddb_payload)
+            return
         tasks: list[Callable[[], None]] = []
         for s3_chunk in chunked(s3_payload, _S3_PUT_CHUNK):
             tasks.append(partial(self._vectors.put_vectors, s3_chunk))
         for ddb_chunk in chunked(ddb_payload, _DDB_CHUNK):
             tasks.append(partial(self._docs.put_many, namespace, ddb_chunk))
         self._run_parallel(tasks)
+
+    def _rollback_dynamodb(
+        self,
+        namespace: str,
+        doc_ids: list[str],
+        existing_docs: dict[str, dict[str, Any]],
+        rollback_errors: list[str],
+    ) -> list[str]:
+        if not doc_ids:
+            return []
+        to_restore, to_delete = ddb_restore_payload(doc_ids, existing_docs)
+        rolled_back: list[str] = []
+        if to_restore:
+            try:
+                for restore_chunk in chunked(to_restore, _DDB_CHUNK):
+                    self._docs.put_many(namespace, restore_chunk)
+                rolled_back.extend(item[0] for item in to_restore)
+            except Exception as exc:
+                rollback_errors.append(f"dynamodb restore failed: {exc}")
+        if to_delete:
+            try:
+                for delete_chunk in chunked(to_delete, _DDB_CHUNK):
+                    self._docs.delete_many(namespace, delete_chunk)
+                rolled_back.extend(to_delete)
+            except Exception as exc:
+                rollback_errors.append(f"dynamodb delete failed: {exc}")
+        return rolled_back
+
+    def _rollback_s3(
+        self,
+        keys: list[str],
+        existing_vectors: dict[str, dict[str, Any]],
+        rollback_errors: list[str],
+    ) -> list[str]:
+        if not keys:
+            return []
+        to_restore, to_delete = s3_restore_payload(keys, existing_vectors)
+        rolled_back: list[str] = []
+        if to_restore:
+            try:
+                for restore_chunk in chunked(to_restore, _S3_PUT_CHUNK):
+                    self._vectors.put_vectors(restore_chunk)
+                rolled_back.extend(self._split_key(item[0])[1] for item in to_restore)
+            except Exception as exc:
+                rollback_errors.append(f"s3vectors restore failed: {exc}")
+        if to_delete:
+            try:
+                for delete_chunk in chunked(to_delete, _S3_PUT_CHUNK):
+                    self._vectors.delete_vectors(delete_chunk)
+                rolled_back.extend(self._split_key(key)[1] for key in to_delete)
+            except Exception as exc:
+                rollback_errors.append(f"s3vectors delete failed: {exc}")
+        return rolled_back
+
+    def _write_transactional(
+        self,
+        namespace: str,
+        s3_payload: list[S3Payload],
+        ddb_payload: list[DDBPayload],
+    ) -> None:
+        unique_ids = unique_ordered([item[0] for item in ddb_payload])
+        existing_docs = self._docs.get_many(namespace, unique_ids)
+        existing_vectors: dict[str, dict[str, Any]] = {}
+        if existing_docs:
+            existing_keys = [self._s3_key(namespace, doc_id) for doc_id in existing_docs]
+            existing_vectors = self._vectors.get_vectors(existing_keys, return_metadata=True)
+
+        # Phase 1: write DynamoDB first so searches never observe unhydrated vectors.
+        ddb_written: list[str] = []
+        for ddb_chunk in chunked(ddb_payload, _DDB_CHUNK):
+            try:
+                self._docs.put_many(namespace, ddb_chunk)
+            except Exception as exc:
+                written_set = set(ddb_written)
+                failed_ids = unique_ordered(
+                    [item[0] for item in ddb_payload if item[0] not in written_set]
+                )
+                rollback_errors: list[str] = []
+                rolled_back = self._rollback_dynamodb(
+                    namespace, ddb_written, existing_docs, rollback_errors
+                )
+                raise PartialWriteError(
+                    namespace,
+                    "dynamodb",
+                    exc,
+                    succeeded_ids=unique_ordered(ddb_written),
+                    failed_ids=failed_ids,
+                    rolled_back_ids=unique_ordered(rolled_back),
+                    rollback_errors=rollback_errors,
+                ) from exc
+            ddb_written.extend(item[0] for item in ddb_chunk)
+
+        # Phase 2: write S3 Vectors; on failure roll back both S3 and DynamoDB.
+        s3_written_keys: list[str] = []
+        s3_written_ids: list[str] = []
+        for s3_chunk in chunked(s3_payload, _S3_PUT_CHUNK):
+            try:
+                self._vectors.put_vectors(s3_chunk)
+            except Exception as exc:
+                written_key_set = set(s3_written_keys)
+                failed_ids = unique_ordered(
+                    [
+                        self._split_key(item[0])[1]
+                        for item in s3_payload
+                        if item[0] not in written_key_set
+                    ]
+                )
+                rollback_errors = []
+                s3_rb = self._rollback_s3(s3_written_keys, existing_vectors, rollback_errors)
+                ddb_rb = self._rollback_dynamodb(
+                    namespace, ddb_written, existing_docs, rollback_errors
+                )
+                raise PartialWriteError(
+                    namespace,
+                    "s3vectors",
+                    exc,
+                    succeeded_ids=unique_ordered(s3_written_ids),
+                    failed_ids=failed_ids,
+                    rolled_back_ids=unique_ordered(ddb_rb + s3_rb),
+                    rollback_errors=rollback_errors,
+                ) from exc
+            for key, _, _ in s3_chunk:
+                s3_written_keys.append(key)
+                s3_written_ids.append(self._split_key(key)[1])
+
+    def repair(
+        self,
+        namespace: str = "default",
+        *,
+        dry_run: bool = True,
+        page_size: int | None = None,
+    ) -> RepairResult:
+        """Reconcile orphaned vectors and documents in ``namespace``.
+
+        Scans S3 Vectors and DynamoDB for ``namespace`` and identifies IDs that
+        exist in only one store. With ``dry_run=True`` (the default), nothing is
+        deleted; pass ``dry_run=False`` to remove orphaned entries from both
+        stores.
+        """
+        vector_ids: set[str] = set()
+        for page in self._vectors.list_pages(
+            return_data=False,
+            return_metadata=False,
+            page_size=page_size,
+        ):
+            for entry in page:
+                key_ns, doc_id = self._split_key(entry["key"])
+                if key_ns == namespace:
+                    vector_ids.add(doc_id)
+
+        doc_ids = set(self._docs.list_ids(namespace))
+        orphan_vector_ids = sorted(vector_ids - doc_ids)
+        orphan_doc_ids = sorted(doc_ids - vector_ids)
+
+        deleted_vectors = 0
+        deleted_docs = 0
+        if not dry_run:
+            if orphan_vector_ids:
+                orphan_keys = [self._s3_key(namespace, doc_id) for doc_id in orphan_vector_ids]
+                self._vectors.delete_vectors(orphan_keys)
+                deleted_vectors = len(orphan_vector_ids)
+                if self._hot is not None:
+                    self._hot.delete(namespace, orphan_vector_ids)
+            if orphan_doc_ids:
+                self._docs.delete_many(namespace, orphan_doc_ids)
+                deleted_docs = len(orphan_doc_ids)
+            if deleted_vectors or deleted_docs:
+                self._invalidate_cache(namespace)
+
+        return RepairResult(
+            namespace=namespace,
+            orphan_vector_ids=orphan_vector_ids,
+            orphan_doc_ids=orphan_doc_ids,
+            deleted_vectors=deleted_vectors,
+            deleted_docs=deleted_docs,
+            dry_run=dry_run,
+        )
 
     def _invalidate_cache(self, namespace: str) -> None:
         if self._cache is not None and self.config.cache_invalidate_on_write:

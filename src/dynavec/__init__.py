@@ -44,6 +44,7 @@ from .exceptions import (
     ItemTooLargeError,
     MissingDependencyError,
     NotFoundError,
+    PartialWriteError,
     ProvisioningError,
     ValidationError,
 )
@@ -83,6 +84,7 @@ from .models import (
     Document,
     ExplainedSearchResult,
     IndexInfo,
+    RepairResult,
     SearchExplanation,
     SearchResult,
     UpsertResult,
@@ -162,6 +164,7 @@ __all__ = [
     "SearchExplanation",
     "ExplainedSearchResult",
     "UpsertResult",
+    "RepairResult",
     "NamespaceView",
     "ProductQuantizer",
     "ScalarQuantizer",
@@ -244,6 +247,7 @@ __all__ = [
     "ItemTooLargeError",
     "ConflictError",
     "MissingDependencyError",
+    "PartialWriteError",
     # Nodes & Graph
     "Node",
     "NodePort",

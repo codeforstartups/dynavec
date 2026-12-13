@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Sequence
 from typing import Any, Optional
 
 from .config import DynavecConfig
@@ -217,3 +218,53 @@ def build_write_payloads(
         )
 
     return s3_payload, ddb_payload, ids, hot_payload
+
+
+def unique_ordered(values: Sequence[str]) -> list[str]:
+    """Deduplicate strings while preserving first-seen order."""
+    return list(dict.fromkeys(values))
+
+
+def ddb_restore_payload(
+    doc_ids: Sequence[str],
+    existing: dict[str, dict[str, Any]],
+) -> tuple[list[tuple[str, str | None, Metadata, int | None]], list[str]]:
+    """Split ``doc_ids`` into DynamoDB items to restore vs. brand-new IDs to delete."""
+    to_restore: list[tuple[str, str | None, Metadata, int | None]] = []
+    to_delete: list[str] = []
+    for doc_id in unique_ordered(doc_ids):
+        prior = existing.get(doc_id)
+        if prior is not None:
+            to_restore.append(
+                (
+                    doc_id,
+                    prior.get("text"),
+                    dict(prior.get("metadata") or {}),
+                    prior.get("ttl"),
+                )
+            )
+        else:
+            to_delete.append(doc_id)
+    return to_restore, to_delete
+
+
+def s3_restore_payload(
+    keys: Sequence[str],
+    existing_vectors: dict[str, dict[str, Any]],
+) -> tuple[list[S3Payload], list[str]]:
+    """Split S3 vector ``keys`` into prior vectors to restore vs. new keys to delete."""
+    to_restore: list[S3Payload] = []
+    to_delete: list[str] = []
+    for key in unique_ordered(keys):
+        prior = existing_vectors.get(key)
+        if prior is not None and prior.get("vector") is not None:
+            to_restore.append(
+                (
+                    key,
+                    list(prior["vector"]),
+                    dict(prior.get("metadata") or {}),
+                )
+            )
+        else:
+            to_delete.append(key)
+    return to_restore, to_delete

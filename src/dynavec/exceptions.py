@@ -76,3 +76,43 @@ class MissingDependencyError(DynavecError):
         self.feature = feature
         self.package = package
         self.extra = extra
+
+
+class PartialWriteError(DynavecError):
+    """Raised when a dual-store write fails partway through.
+
+    Carries the IDs that succeeded before the failure, the IDs that failed,
+    the IDs successfully rolled back or restored, and any rollback errors.
+    """
+
+    def __init__(
+        self,
+        namespace: str,
+        failed_store: str,
+        cause: Exception,
+        *,
+        succeeded_ids: list[str] | None = None,
+        failed_ids: list[str] | None = None,
+        rolled_back_ids: list[str] | None = None,
+        rollback_errors: list[str] | None = None,
+    ) -> None:
+        self.namespace = namespace
+        self.failed_store = failed_store
+        self.cause = cause
+        self.succeeded_ids = list(succeeded_ids or [])
+        self.failed_ids = list(failed_ids or [])
+        self.rolled_back_ids = list(rolled_back_ids or [])
+        self.rollback_errors = list(rollback_errors or [])
+
+        summary = (
+            f"Transactional write failed in {failed_store} for namespace {namespace!r}: "
+            f"{cause} (rolled back {len(self.rolled_back_ids)} id(s)"
+        )
+        if self.rollback_errors:
+            summary += (
+                f", {len(self.rollback_errors)} rollback error(s) — "
+                f"run repair(namespace={namespace!r}) to reconcile)"
+            )
+        else:
+            summary += ")"
+        super().__init__(summary)

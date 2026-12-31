@@ -583,6 +583,10 @@ dynavec started as a vector database, and it's growing into a full agent stack t
 
 The roadmap is tracked in [#276](https://github.com/codeforstartups/dynavec/issues/276). It's a proposed order rather than a fixed schedule, and help is welcome on any of the linked issues. See [CONTRIBUTING.md](CONTRIBUTING.md) to get started.
 
+### Multi-cloud: Azure
+
+Azure OpenAI backends (`AzureOpenAIEmbedder`, `AzureOpenAIChatModel`) are an additive optional extra — same interfaces, no API change. See [docs/AZURE.md](docs/AZURE.md) for the setup and the backend parity matrix.
+
 ## Status
 
 **v0.7.0 (current)** — adds a **native async client** (`AsyncDynavec`), a **BM25 lexical retriever + dense hybrid fusion** (`hybrid_search`), **per-document TTL** with automatic provisioning, a **Semantic Kernel** connector, concurrent **`search_many()`**, **optimistic concurrency** on `update()`, **weighted graph edges**, **client-side rate limiting**, and parallelized `put_vectors` ingest — plus a graph metadata-preservation fix — on top of the v0.6 feature set and the v0.1 hybrid core.

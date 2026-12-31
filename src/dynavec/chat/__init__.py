@@ -44,6 +44,12 @@ def _import_bedrock() -> Any:
     return BedrockChatModel
 
 
+def _import_azure_openai() -> Any:
+    from dynavec.chat.azure import AzureOpenAIChatModel
+
+    return AzureOpenAIChatModel
+
+
 def __getattr__(name: str) -> Any:
     if name == "OpenAIChatModel":
         return _import_openai()
@@ -51,7 +57,11 @@ def __getattr__(name: str) -> Any:
         return _import_anthropic()
     if name == "BedrockChatModel":
         return _import_bedrock()
+    if name == "AzureOpenAIChatModel":
+        return _import_azure_openai()
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
-__all__.extend(["OpenAIChatModel", "AnthropicChatModel", "BedrockChatModel"])
+__all__.extend(
+    ["OpenAIChatModel", "AnthropicChatModel", "BedrockChatModel", "AzureOpenAIChatModel"]
+)

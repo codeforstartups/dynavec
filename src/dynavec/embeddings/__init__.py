@@ -14,6 +14,7 @@ from .cache import EmbeddingCache, InMemoryCache
 from .cached import CachedEmbedder
 
 if TYPE_CHECKING:  # for type checkers / IDEs only
+    from .azure import AzureOpenAIEmbedder
     from .bedrock import BedrockEmbedder, BedrockTitanMultimodalEmbedder
     from .gemini import GeminiEmbedder
     from .huggingface import HFInferenceEmbedder
@@ -27,6 +28,7 @@ __all__ = [
     "Embedder",
     "Vector",
     "OpenAIEmbedder",
+    "AzureOpenAIEmbedder",
     "GeminiEmbedder",
     "BedrockEmbedder",
     "BedrockTitanMultimodalEmbedder",
@@ -42,6 +44,7 @@ __all__ = [
 
 _LAZY = {
     "OpenAIEmbedder": ("dynavec.embeddings.openai", "OpenAIEmbedder"),
+    "AzureOpenAIEmbedder": ("dynavec.embeddings.azure", "AzureOpenAIEmbedder"),
     "GeminiEmbedder": ("dynavec.embeddings.gemini", "GeminiEmbedder"),
     "BedrockEmbedder": ("dynavec.embeddings.bedrock", "BedrockEmbedder"),
     "BedrockTitanMultimodalEmbedder": (
